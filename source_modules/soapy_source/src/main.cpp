@@ -407,12 +407,25 @@ private:
             config.release(true);
         }
 
+        // The samplerate can be changed while running: it is applied to the open
+        // device live instead of requiring a stop/start, which recreates the
+        // device and reopens the hardware (several seconds on some drivers).
+        if (_this->running) { SmGui::EndDisabled(); }
         if (SmGui::Combo(CONCAT("##_sr_select_", _this->name), &_this->srId, _this->txtSrList.c_str())) {
+            if (_this->running) {
+                try {
+                    _this->dev->setSampleRate(SOAPY_SDR_RX, _this->channelId, _this->sampleRates[_this->srId]);
+                }
+                catch (const std::exception& e) {
+                    flog::error("Could not change samplerate: {}", e.what());
+                }
+            }
             _this->selectSampleRate(_this->sampleRates[_this->srId]);
             if (_this->bandwidthList.size() > 2 && _this->running && _this->bandwidthList[_this->uiBandwidthId] == -1)
                 _this->dev->setBandwidth(SOAPY_SDR_RX, _this->channelId, _this->selectBwBySr(_this->sampleRates[_this->srId]));
             _this->saveCurrent();
         }
+        if (_this->running) { SmGui::BeginDisabled(); }
 
         SmGui::SameLine();
         SmGui::FillWidth();
@@ -498,11 +511,12 @@ private:
     }
 
     static void _worker(SoapyModule* _this) {
-        int blockSize = _this->sampleRate / 200.0f;
         int flags = 0;
         long long timeMs = 0;
 
         while (_this->running) {
+            // Recomputed each pass so a live samplerate change keeps ~200 blocks/s
+            int blockSize = std::max<int>(1, _this->sampleRate / 200.0f);
             int res = _this->dev->readStream(_this->devStream, (void**)&_this->stream.writeBuf, blockSize, flags, timeMs);
             if (res < 1) {
                 continue;

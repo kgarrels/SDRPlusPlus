@@ -312,11 +312,16 @@ private:
             // TODO: Save
         }
 
+        // The samplerate can be changed while running: the device is reconfigured
+        // in place instead of being closed and reopened (Device_Open takes ~3s).
+        if (_this->running) { SmGui::EndDisabled(); }
         if (SmGui::Combo(CONCAT("##_harogic_sr_sel_", _this->name), &_this->srId, _this->samplerates.txt)) {
             _this->sampleRate = _this->samplerates.value(_this->srId);
+            if (_this->running) { _this->applySampleRate(); }
             core::setInputSampleRate(_this->sampleRate);
             // TODO: Save
         }
+        if (_this->running) { SmGui::BeginDisabled(); }
 
         SmGui::SameLine();
         SmGui::FillWidth();
@@ -404,6 +409,41 @@ private:
         if (ret < 0) {
             flog::error("Could not start stream: {}", ret);
         }
+    }
+
+    // Change the decimation of a running stream without closing the device
+    void applySampleRate() {
+        // Pause the worker so the buffer layout can change safely
+        run = false;
+        stream.stopWriter();
+        if (workerThread.joinable()) { workerThread.join(); }
+        stream.clearWriteStop();
+
+        int dec = samplerates.key(samplerates.valueId(sampleRate));
+        sampsInt8 = (sampleRate > 64e6);
+        profile.DecimateFactor = dec;
+        profile.DataFormat = sampsInt8 ? Complex8bit : Complex16bit;
+
+        {
+            std::lock_guard<std::mutex> lck(devMtx);
+            IQS_StreamInfo_TypeDef info;
+            int ret = IQS_Configuration(&openDev, &profile, &profile, &info);
+            if (ret < 0) {
+                flog::error("Failed to apply samplerate config: {}", ret);
+            }
+            else {
+                bufferSize = info.PacketSamples;
+            }
+            ret = IQS_BusTriggerStart(&openDev);
+            if (ret < 0) {
+                flog::error("Could not restart stream: {}", ret);
+            }
+        }
+        flog::info("HarogicSourceModule '{0}': Samplerate {1} (decimation {2}, buffer {3})", name, sampleRate, dec, bufferSize);
+
+        // Resume the worker
+        run = true;
+        workerThread = std::thread(&HarogicSourceModule::worker, this);
     }
 
     void worker() {

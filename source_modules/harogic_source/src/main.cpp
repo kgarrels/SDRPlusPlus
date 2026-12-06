@@ -7,6 +7,7 @@
 #include <utils/optionlist.h>
 #include <htra_api.h>
 #include <atomic>
+#include <map>
 
 SDRPP_MOD_INFO{
     /* Name:            */ "harogic_source",
@@ -64,7 +65,8 @@ public:
 private:
     void refresh() {
         devices.clear();
-        
+        nativeRates.clear();
+
         // Set up the device parameters
         BootProfile_TypeDef profile = {};
         profile.PhysicalInterface = PhysicalInterface_TypeDef::USB;
@@ -85,6 +87,12 @@ private:
             
             // Add the device to the list
             devices.define(serial, serial, i);
+
+            // The device is open anyway: remember its native samplerate so
+            // select() doesn't have to open it again (each open takes ~3s)
+            IQS_Profile_TypeDef profile;
+            IQS_ProfileDeInit(&dev, &profile);
+            nativeRates[serial] = profile.NativeIQSampleRate_SPS;
 
             // Close the device
             Device_Close(&dev);
@@ -108,30 +116,42 @@ private:
         devId = devices.keyId(serial);
         selectedDevIndex = devices.value(devId);
 
-        // Set up the device parameters
-        BootProfile_TypeDef bprofile = {};
-        bprofile.PhysicalInterface = PhysicalInterface_TypeDef::USB;
-        bprofile.DevicePowerSupply = DevicePowerSupply_TypeDef::USBPortOnly;
+        // Get the native samplerate, from the refresh() scan when available
+        double nativeRate;
+        if (nativeRates.count(serial)) {
+            nativeRate = nativeRates[serial];
+        }
+        else {
+            // Set up the device parameters
+            BootProfile_TypeDef bprofile = {};
+            bprofile.PhysicalInterface = PhysicalInterface_TypeDef::USB;
+            bprofile.DevicePowerSupply = DevicePowerSupply_TypeDef::USBPortOnly;
 
-        // Working variables
-        BootInfo_TypeDef binfo;
+            // Working variables
+            BootInfo_TypeDef binfo;
 
-        // Attempt to open the device by ID
-        void* dev;
-        int ret = Device_Open(&dev, selectedDevIndex, &bprofile, &binfo);
-        if (ret < 0) {
-            flog::error("Could not open device: {}", ret);
-            return;
+            // Attempt to open the device by ID
+            void* dev;
+            int ret = Device_Open(&dev, selectedDevIndex, &bprofile, &binfo);
+            if (ret < 0) {
+                flog::error("Could not open device: {}", ret);
+                return;
+            }
+
+            // Get the default streaming parameters to query some info
+            IQS_Profile_TypeDef profile;
+            IQS_ProfileDeInit(&dev, &profile);
+            nativeRate = profile.NativeIQSampleRate_SPS;
+            nativeRates[serial] = nativeRate;
+
+            // Close the device
+            Device_Close(&dev);
         }
 
-        // Get the default streaming parameters to query some info
-        IQS_Profile_TypeDef profile;
-        IQS_ProfileDeInit(&dev, &profile);
-        
         // Compute all available samplerates
         samplerates.clear();
         for (int i = 0; i < 8; i++) {
-            double sr = profile.NativeIQSampleRate_SPS / (double)(1 << i);
+            double sr = nativeRate / (double)(1 << i);
             char buf[128];
             sprintf(buf, "%.02fMHz", sr / 1e6);
             samplerates.define(1 << i, buf, sr);
@@ -162,9 +182,6 @@ private:
         loModes.define("speed", "Speed", LOOpt_Speed);
         loModes.define("spurs", "Spurs", LOOpt_Spur);
         loModes.define("phaseNoise", "Phase Noise", LOOpt_PhaseNoise);
-
-        // Close the device
-        Device_Close(&dev);
 
         // TODO: Load configuration
         sampleRate = samplerates.value(0);
@@ -506,6 +523,7 @@ private:
 
     OptionList<std::string, int> devices;
     OptionList<int, double> samplerates;
+    std::map<std::string, double> nativeRates; // serial -> native samplerate, filled by refresh()
     OptionList<std::string, RxPort_TypeDef> rxPorts;
     OptionList<std::string, GainStrategy_TypeDef> gainStategies;
     OptionList<std::string, PreamplifierState_TypeDef> preampModes;

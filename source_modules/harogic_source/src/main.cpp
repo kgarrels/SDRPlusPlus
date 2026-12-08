@@ -414,6 +414,12 @@ private:
         // Acquire device
         std::lock_guard<std::mutex> lck(devMtx);
 
+        // Stop the trigger before reconfiguring. Reconfiguring a running stream
+        // while the device has already delivered a packet corrupts it: every
+        // following read returns APIRETVAL_ERROR_BusDataError (-9). This hit
+        // the tune() SDR++ sends right after start() at rates above 1.95 MS/s.
+        IQS_BusTriggerStop(&openDev);
+
         // Configure the device
         IQS_StreamInfo_TypeDef info;
         int ret = IQS_Configuration(&openDev, &profile, &profile, &info);
@@ -443,6 +449,7 @@ private:
 
         {
             std::lock_guard<std::mutex> lck(devMtx);
+            IQS_BusTriggerStop(&openDev); // see applyProfile()
             IQS_StreamInfo_TypeDef info;
             int ret = IQS_Configuration(&openDev, &profile, &profile, &info);
             if (ret < 0) {

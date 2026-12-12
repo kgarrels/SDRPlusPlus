@@ -120,6 +120,15 @@ namespace dsp::multirate {
         void reconfigure() {
             // Calculate highest power-of-two decimation for the power decimator 
             int predecPower = std::min<int>(floor(log2(_inSamplerate / _outSamplerate)), PowerDecimator<T>::getMaxRatio());
+
+            // Keep the intermediate samplerate an integer when the input samplerate is one.
+            // Otherwise it gets rounded below, which can turn a simple ratio into a huge one
+            // (e.g. 3906250 / 8 = 488281.25 -> 250000/488281, a 37M tap filter that takes
+            // seconds to design every time the samplerate changes).
+            if (_inSamplerate == floor(_inSamplerate)) {
+                while (predecPower > 0 && fmod(_inSamplerate, (double)(1 << predecPower)) != 0.0) { predecPower--; }
+            }
+
             int predecRatio = std::min<int>(1 << predecPower, PowerDecimator<T>::getMaxRatio());
             double intSamplerate = _inSamplerate;
 

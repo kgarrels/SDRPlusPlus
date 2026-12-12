@@ -35,11 +35,9 @@ public:
         handler.tuneHandler = tune;
         handler.stream = &stream;
 
-        // Refresh devices
-        refresh();
-
-        // Select first (TODO: Select from config)
-        select("");
+        // The device scan is deferred to the first time this source is selected:
+        // each Device_Open takes ~3s, which would otherwise slow down every
+        // startup even when another source is in use.
 
         sigpath::sourceManager.registerSource("Harogic", &handler);
     }
@@ -201,6 +199,12 @@ private:
 
     static void menuSelected(void* ctx) {
         HarogicSourceModule* _this = (HarogicSourceModule*)ctx;
+        if (!_this->scanned) {
+            // Refresh devices and select first (TODO: Select from config)
+            _this->refresh();
+            _this->select("");
+            _this->scanned = true;
+        }
         core::setInputSampleRate(_this->sampleRate);
         flog::info("HarogicSourceModule '{0}': Menu Select!", _this->name);
     }
@@ -530,6 +534,7 @@ private:
 
     OptionList<std::string, int> devices;
     OptionList<int, double> samplerates;
+    bool scanned = false; // set once the deferred device scan has run
     std::map<std::string, double> nativeRates; // serial -> native samplerate, filled by refresh()
     OptionList<std::string, RxPort_TypeDef> rxPorts;
     OptionList<std::string, GainStrategy_TypeDef> gainStategies;
